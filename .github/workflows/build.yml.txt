@@ -1,0 +1,67 @@
+name: Build SukunaDPI APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract SukunaDPI.zip
+        run: |
+          if [ -f "SukunaDPI.zip" ]; then
+            unzip -o SukunaDPI.zip
+          fi
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Accept Android SDK Licenses & Install NDK
+        run: |
+          SDK_MGR=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager | head -n 1)
+          yes | "$SDK_MGR" --licenses > /dev/null 2>&1 || true
+          yes | "$SDK_MGR" "ndk;26.3.11579264" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Build Native Engines (ciadpi & hev-socks5-tunnel)
+        run: |
+          NDK_DIR="$ANDROID_HOME/ndk/26.3.11579264"
+          TOOLCHAIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
+
+          git clone --depth 1 https://github.com/hufrea/byedpi.git /tmp/byedpi
+          cd /tmp/byedpi
+          make CC="$TOOLCHAIN/aarch64-linux-android24-clang" LDFLAGS="-llog"
+          mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
+          cp ciadpi "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libciadpi.so"
+
+          make clean
+          make CC="$TOOLCHAIN/armv7a-linux-androideabi24-clang" LDFLAGS="-llog"
+          mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/armeabi-v7a"
+          cp ciadpi "$GITHUB_WORKSPACE/app/src/main/jniLibs/armeabi-v7a/libciadpi.so"
+
+          git clone --recursive --depth 1 https://github.com/heiher/hev-socks5-tunnel.git /tmp/hev-tunnel
+          cd /tmp/hev-tunnel
+          "$NDK_DIR/ndk-build" NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=Android.mk APP_ABI="arm64-v8a armeabi-v7a" APP_PLATFORM=android-24
+          cp libs/arm64-v8a/libhev-socks5-tunnel.so "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/"
+          cp libs/armeabi-v7a/libhev-socks5-tunnel.so "$GITHUB_WORKSPACE/app/src/main/jniLibs/armeabi-v7a/"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build SukunaDPI APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload SukunaDPI APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SukunaDPI-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
